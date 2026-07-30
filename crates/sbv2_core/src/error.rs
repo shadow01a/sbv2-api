@@ -32,4 +32,11 @@ pub enum Error {
     StyleError(String),
 }
 
+#[cfg(feature = "std")]
+impl From<ort::error::Error<ort::session::builder::SessionBuilder>> for Error {
+    fn from(err: ort::error::Error<ort::session::builder::SessionBuilder>) -> Self {
+        Error::OrtError(err.into())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

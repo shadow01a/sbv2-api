@@ -4,12 +4,12 @@ use ort::session::{builder::GraphOptimizationLevel, Session};
 
 #[allow(clippy::vec_init_then_push, unused_variables)]
 pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> {
-    let mut exp = Vec::new();
+    let mut exp: Vec<ort::ep::ExecutionProviderDispatch> = Vec::new();
     #[cfg(feature = "tensorrt")]
     {
         if bert {
             exp.push(
-                ort::execution_providers::TensorRTExecutionProvider::default()
+                ort::ep::TensorRT::default()
                     .with_fp16(true)
                     .with_profile_min_shapes("input_ids:1x1,attention_mask:1x1")
                     .with_profile_max_shapes("input_ids:1x100,attention_mask:1x100")
@@ -21,7 +21,7 @@ pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> 
     #[cfg(feature = "cuda")]
     {
         #[allow(unused_mut)]
-        let mut cuda = ort::execution_providers::CUDAExecutionProvider::default();
+        let mut cuda = ort::ep::CUDA::default();
         #[cfg(feature = "cuda_tf32")]
         {
             cuda = cuda.with_tf32(true);
@@ -30,13 +30,13 @@ pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> 
     }
     #[cfg(feature = "directml")]
     {
-        exp.push(ort::execution_providers::DirectMLExecutionProvider::default().build());
+        exp.push(ort::ep::DirectML::default().build());
     }
     #[cfg(feature = "coreml")]
     {
-        exp.push(ort::execution_providers::CoreMLExecutionProvider::default().build());
+        exp.push(ort::ep::CoreML::default().build());
     }
-    exp.push(ort::execution_providers::CPUExecutionProvider::default().build());
+    exp.push(ort::ep::CPU::default().build());
     Ok(Session::builder()?
         .with_execution_providers(exp)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
