@@ -2,8 +2,32 @@ use crate::error::Result;
 use ndarray::{array, Array1, Array2, Array3, Axis, Ix3};
 use ort::session::{builder::GraphOptimizationLevel, Session};
 
+/// Inference hardware device; switching device means rebuilding the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InferenceDevice {
+    /// CPU inference (default)
+    #[default]
+    Cpu,
+    /// GPU acceleration (DirectML on Windows, WebGPU on Linux)
+    Gpu,
+    /// NPU acceleration via DirectML (Windows)
+    Npu,
+    /// Specific device by id (DXGI / Vulkan device index)
+    Specific(i32),
+}
+
 #[allow(clippy::vec_init_then_push, unused_variables)]
 pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> {
+    load_model_with_device(model_file, bert, InferenceDevice::Cpu)
+}
+
+/// Load a model with the given inference device; falls back to CPU if the EP is unavailable.
+#[allow(clippy::vec_init_then_push, unused_variables)]
+pub fn load_model_with_device<P: AsRef<[u8]>>(
+    model_file: P,
+    bert: bool,
+    device: InferenceDevice,
+) -> Result<Session> {
     let mut exp: Vec<ort::ep::ExecutionProviderDispatch> = Vec::new();
     #[cfg(feature = "tensorrt")]
     {
@@ -30,11 +54,48 @@ pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> 
     }
     #[cfg(feature = "directml")]
     {
-        exp.push(ort::ep::DirectML::default().build());
+        use ort::ep::directml::{DeviceFilter, PerformancePreference};
+        match device {
+            InferenceDevice::Gpu => exp.push(
+                ort::ep::DirectML::default()
+                    .with_device_filter(DeviceFilter::Gpu)
+                    .with_performance_preference(PerformancePreference::HighPerformance)
+                    .build(),
+            ),
+            InferenceDevice::Npu => exp.push(
+                ort::ep::DirectML::default()
+                    .with_device_filter(DeviceFilter::Npu)
+                    .with_performance_preference(PerformancePreference::Default)
+                    .build(),
+            ),
+            InferenceDevice::Specific(id) => {
+                exp.push(ort::ep::DirectML::default().with_device_id(id).build())
+            }
+            InferenceDevice::Cpu => {}
+        }
     }
     #[cfg(feature = "coreml")]
     {
         exp.push(ort::ep::CoreML::default().build());
+    }
+    #[cfg(all(feature = "webgpu", target_os = "linux", target_arch = "x86_64"))]
+    {
+        // WebGPU EP: x86_64 Linux only; same device mapping as DirectML.
+        use ort::ep::webgpu::DawnBackendType;
+        match device {
+            InferenceDevice::Gpu => exp.push(
+                ort::ep::WebGPU::default()
+                    .with_dawn_backend_type(DawnBackendType::Vulkan)
+                    .build(),
+            ),
+            InferenceDevice::Specific(id) => exp.push(
+                ort::ep::WebGPU::default()
+                    .with_dawn_backend_type(DawnBackendType::Vulkan)
+                    .with_device_id(id)
+                    .build(),
+            ),
+            InferenceDevice::Cpu | InferenceDevice::Npu => {}
+        }
     }
     exp.push(ort::ep::CPU::default().build());
     Ok(Session::builder()?

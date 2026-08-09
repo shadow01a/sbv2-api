@@ -43,6 +43,8 @@ pub struct TTSModelHolder {
     models: Vec<TTSModel>,
     pub jtalk: jtalk::JTalk,
     max_loaded_models: Option<usize>,
+    /// Inference hardware device for model loading.
+    device: model::InferenceDevice,
 }
 
 impl TTSModelHolder {
@@ -58,7 +60,17 @@ impl TTSModelHolder {
         tokenizer_bytes: P,
         max_loaded_models: Option<usize>,
     ) -> Result<Self> {
-        let bert = model::load_model(bert_model_bytes, true)?;
+        Self::new_with_device(bert_model_bytes, tokenizer_bytes, max_loaded_models, model::InferenceDevice::Cpu)
+    }
+
+    /// Same as [`Self::new`], but loads all models with the given device.
+    pub fn new_with_device<P: AsRef<[u8]>>(
+        bert_model_bytes: P,
+        tokenizer_bytes: P,
+        max_loaded_models: Option<usize>,
+        device: model::InferenceDevice,
+    ) -> Result<Self> {
+        let bert = model::load_model_with_device(bert_model_bytes, true, device)?;
         let jtalk = jtalk::JTalk::new()?;
         let tokenizer = tokenizer::get_tokenizer(tokenizer_bytes)?;
         Ok(TTSModelHolder {
@@ -67,6 +79,7 @@ impl TTSModelHolder {
             jtalk,
             tokenizer,
             max_loaded_models,
+            device,
         })
     }
 
@@ -89,7 +102,7 @@ impl TTSModelHolder {
                     load = false;
                 }
             }
-            let model = model::load_model(&aivmx_bytes, false)?;
+            let model = model::load_model_with_device(&aivmx_bytes, false, self.device)?;
             let metadata = model.metadata()?;
             if let Some(aivm_style_vectors) = metadata.custom("aivm_style_vectors") {
                 let aivm_style_vectors = BASE64_STANDARD.decode(aivm_style_vectors)?;
@@ -162,7 +175,7 @@ impl TTSModelHolder {
             }
             self.models.push(TTSModel {
                 vits2: if load {
-                    Some(model::load_model(&vits2_bytes, false)?)
+                    Some(model::load_model_with_device(&vits2_bytes, false, self.device)?)
                 } else {
                     None
                 },
@@ -274,7 +287,7 @@ impl TTSModelHolder {
         }
 
         // Build and set session in-place for the target model
-        let s = model::load_model(&bytes, false)?;
+        let s = model::load_model_with_device(&bytes, false, self.device)?;
         self.models[target_index].vits2 = Some(s);
         Ok(true)
     }
