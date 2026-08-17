@@ -8,7 +8,7 @@ pub enum InferenceDevice {
     /// CPU inference (default)
     #[default]
     Cpu,
-    /// GPU acceleration (DirectML on Windows, WebGPU on Linux)
+    /// GPU acceleration (DirectML on Windows, WebGPU on Linux, CoreML on macOS)
     Gpu,
     /// NPU acceleration via DirectML (Windows)
     Npu,
@@ -76,7 +76,23 @@ pub fn load_model_with_device<P: AsRef<[u8]>>(
     }
     #[cfg(feature = "coreml")]
     {
-        exp.push(ort::ep::CoreML::default().build());
+        // Honour the requested device, matching the DirectML / WebGPU branches
+        // above: `InferenceDevice::Cpu` must not register an accelerator EP.
+        //
+        // Registering CoreML unconditionally leaves macOS callers with no way to
+        // opt out, and the EP rejects zero-element tensors that this model's
+        // stochastic duration predictor legitimately produces:
+        //
+        //   Input (/sdp/flows.3/GatherND_2_output_0) has a dynamic shape ({-1,-1})
+        //   but the runtime shape ({0,10}) has zero elements.
+        //   This is not supported by the CoreML EP.
+        //
+        // EP assignment is fixed at graph-partition time, so this surfaces as a
+        // hard `Run()` failure rather than falling back to CPU.
+        match device {
+            InferenceDevice::Cpu => {}
+            _ => exp.push(ort::ep::CoreML::default().build()),
+        }
     }
     #[cfg(all(feature = "webgpu", target_os = "linux", target_arch = "x86_64"))]
     {
