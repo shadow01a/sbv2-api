@@ -5,6 +5,7 @@ use base64::prelude::{Engine as _, BASE64_STANDARD};
 #[cfg(feature = "aivmx")]
 use ndarray::ShapeBuilder;
 use ndarray::{concatenate, Array1, Array2, Array3, Axis};
+use ort::environment::Environment;
 use ort::session::Session;
 #[cfg(feature = "aivmx")]
 use std::io::Cursor;
@@ -45,6 +46,8 @@ pub struct TTSModelHolder {
     max_loaded_models: Option<usize>,
     /// Inference hardware device for model loading.
     device: model::InferenceDevice,
+    /// ONNX Runtime environment backing every session this holder creates.
+    environment: Environment,
 }
 
 impl TTSModelHolder {
@@ -64,13 +67,37 @@ impl TTSModelHolder {
     }
 
     /// Same as [`Self::new`], but loads all models with the given device.
+    ///
+    /// This creates a fresh ONNX Runtime environment, so it only works when the process does not
+    /// have one yet; hosts that already load other ONNX models should use [`Self::with_environment`].
     pub fn new_with_device<P: AsRef<[u8]>>(
         bert_model_bytes: P,
         tokenizer_bytes: P,
         max_loaded_models: Option<usize>,
         device: model::InferenceDevice,
     ) -> Result<Self> {
-        let bert = model::load_model_with_device(bert_model_bytes, true, device)?;
+        let environment = ort::init().build()?;
+        Self::with_environment(
+            &environment,
+            bert_model_bytes,
+            tokenizer_bytes,
+            max_loaded_models,
+            device,
+        )
+    }
+
+    /// Same as [`Self::new_with_device`], but reuses an [`Environment`] owned by the caller.
+    ///
+    /// ONNX Runtime allows a single environment per process, so this is the entry point for
+    /// applications that run other ONNX models alongside Style-Bert-VITS2.
+    pub fn with_environment<P: AsRef<[u8]>>(
+        environment: &Environment,
+        bert_model_bytes: P,
+        tokenizer_bytes: P,
+        max_loaded_models: Option<usize>,
+        device: model::InferenceDevice,
+    ) -> Result<Self> {
+        let bert = model::load_model_with_device(environment, bert_model_bytes, true, device)?;
         let jtalk = jtalk::JTalk::new()?;
         let tokenizer = tokenizer::get_tokenizer(tokenizer_bytes)?;
         Ok(TTSModelHolder {
@@ -80,6 +107,7 @@ impl TTSModelHolder {
             tokenizer,
             max_loaded_models,
             device,
+            environment: environment.clone(),
         })
     }
 
@@ -102,7 +130,12 @@ impl TTSModelHolder {
                     load = false;
                 }
             }
-            let model = model::load_model_with_device(&aivmx_bytes, false, self.device)?;
+            let model = model::load_model_with_device(
+                &self.environment,
+                &aivmx_bytes,
+                false,
+                self.device,
+            )?;
             let metadata = model.metadata()?;
             if let Some(aivm_style_vectors) = metadata.custom("aivm_style_vectors") {
                 let aivm_style_vectors = BASE64_STANDARD.decode(aivm_style_vectors)?;
@@ -175,7 +208,12 @@ impl TTSModelHolder {
             }
             self.models.push(TTSModel {
                 vits2: if load {
-                    Some(model::load_model_with_device(&vits2_bytes, false, self.device)?)
+                    Some(model::load_model_with_device(
+                        &self.environment,
+                        &vits2_bytes,
+                        false,
+                        self.device,
+                    )?)
                 } else {
                     None
                 },
@@ -287,7 +325,7 @@ impl TTSModelHolder {
         }
 
         // Build and set session in-place for the target model
-        let s = model::load_model_with_device(&bytes, false, self.device)?;
+        let s = model::load_model_with_device(&self.environment, &bytes, false, self.device)?;
         self.models[target_index].vits2 = Some(s);
         Ok(true)
     }

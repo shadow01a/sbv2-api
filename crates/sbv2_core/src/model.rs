@@ -1,5 +1,6 @@
 use crate::error::Result;
 use ndarray::{array, Array1, Array2, Array3, Axis, Ix3};
+use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 
 /// Inference hardware device; switching device means rebuilding the session.
@@ -17,13 +18,21 @@ pub enum InferenceDevice {
 }
 
 #[allow(clippy::vec_init_then_push, unused_variables)]
-pub fn load_model<P: AsRef<[u8]>>(model_file: P, bert: bool) -> Result<Session> {
-    load_model_with_device(model_file, bert, InferenceDevice::Cpu)
+pub fn load_model<P: AsRef<[u8]>>(
+    environment: &Environment,
+    model_file: P,
+    bert: bool,
+) -> Result<Session> {
+    load_model_with_device(environment, model_file, bert, InferenceDevice::Cpu)
 }
 
 /// Load a model with the given inference device; falls back to CPU if the EP is unavailable.
+///
+/// The [`Environment`] is supplied by the caller: ONNX Runtime only allows one environment per
+/// process, so hosts running other ONNX models must share the one they already created.
 #[allow(clippy::vec_init_then_push, unused_variables)]
 pub fn load_model_with_device<P: AsRef<[u8]>>(
+    environment: &Environment,
     model_file: P,
     bert: bool,
     device: InferenceDevice,
@@ -98,7 +107,7 @@ pub fn load_model_with_device<P: AsRef<[u8]>>(
         }
     }
     exp.push(ort::ep::CPU::default().build());
-    Ok(Session::builder()?
+    Ok(Session::builder(environment)?
         .with_execution_providers(exp)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         .with_intra_threads(num_cpus::get_physical())?
